@@ -18,3 +18,4 @@ export const CHAT_ENDPOINT = 'https://maas.qianwenaiapi.com/compatible-mode/v1/c
 export const CHAT_MODEL = 'qwen-flash';
 export const CHAT_MODELS = ['qwen-flash', 'qwen-plus', 'qwen-max', 'qwen-turbo'];
 export const TTS_MODELS = ['qwen-audio-3.1-tts-flash'];
+export const CLONE_TARGET_MODELS = ['qwen-audio-3.1-tts-plus', 'qwen-audio-3.1-tts-flash', 'qwen-audio-3.0-tts-plus', 'qwen-audio-3.0-tts-flash'];

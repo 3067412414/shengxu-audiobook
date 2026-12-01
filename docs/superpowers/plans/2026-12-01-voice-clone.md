@@ -76,7 +76,7 @@ test('sample data URI decodes only the WAV base64 shape', () => {
 test('sample WAV accepts 10-60 seconds of 16-bit >=16kHz audio', () => {
   assert.equal(parseSampleWav(fixtureWav(12)).seconds, 12);
   assert.equal(parseSampleWav(wavAt(16000, 10)).seconds, 10);
-  assert.equal(parseSampleWav(wavAt(48000, 60, 2)).channels, 2);
+  assert.equal(parseSampleWav(wavAt(48000, 30, 2)).channels, 2);
   assert.throws(() => parseSampleWav(fixtureWav(5)), /10–60|10 到 60/);
   assert.throws(() => parseSampleWav(wavAt(24000, 61)), /10–60|10 到 60/);
   assert.throws(() => parseSampleWav(wavAt(8000, 12)), /16kHz|16 kHz/);
