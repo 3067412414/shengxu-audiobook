@@ -45,6 +45,7 @@ npm run test:browser:settings # 模型与接口自选面板
 npm run test:browser:reader   # 阅读页边读边配角色
 npm run test:browser:demo     # 演示模式浏览器验收
 npm run test:browser:demo-static  # 静态站全链路（自托管，零外部请求）
+npm run test:browser:clone    # 假麦克风克隆链路（本地夹具，零付费）
 npm run test:browser -- http://127.0.0.1:54230  # 未配置后端验收（先 npm start 且不留密钥）
 ```
 

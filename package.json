@@ -13,6 +13,7 @@
     "test:browser:reader": "node tests/browser-reader.mjs",
     "test:browser:demo": "node tests/browser-demo.mjs",
     "test:browser:demo-static": "node tests/browser-demo-static.mjs",
+    "test:browser:clone": "node tests/browser-clone.mjs",
     "build:demo-site": "node tools/build-demo-site.mjs"
   },
   "devDependencies": {

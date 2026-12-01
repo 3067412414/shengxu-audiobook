@@ -943,7 +943,7 @@ const close = () => page.getByRole('button', { name: '关闭弹窗', exact: true
 try {
   await page.goto(url, { waitUntil: 'networkidle' });
   await page.getByRole('button', { name: '音色库', exact: true }).click();
-  assert(await page.getByText(/还没有克隆音色/).isVisible());
+  await page.getByText(/还没有克隆音色/).waitFor({ state: 'visible', timeout: 10000 });
   await page.getByRole('button', { name: '克隆新音色', exact: true }).click();
   assert(await page.getByRole('button', { name: '开始录音', exact: true }).isDisabled());
   await page.locator('#clone-consent').check();
@@ -980,11 +980,10 @@ try {
   await page.getByRole('button', { name: '音色库', exact: true }).click();
   await page.getByRole('button', { name: '删除', exact: true }).click();
   await page.getByRole('button', { name: '确认删除', exact: true }).click();
-  await page.waitForFunction(() => !document.querySelector('.clone-row'), null, { timeout: 10000 });
+  await page.waitForFunction(() => !document.getElementById('modal').open && JSON.parse(localStorage.getItem('shengxu-prototype-v1')).projects[0].roles.find(r => r.id === 'lin').voice === null, null, { timeout: 10000 });
   assert.equal((await state()).projects[0].roles.find(r => r.id === 'lin').voice, null);
-  await close();
   await page.getByRole('button', { name: '生成本章', exact: true }).click();
-  assert(await page.getByText(/角色音色已失效/).isVisible());
+  assert(await page.getByText('尚未分配音色', { exact: true }).first().isVisible());
   passed.push('delete removes the platform voice and rolls role assignments back to uncast');
   assert.deepEqual(errors, []); assert.deepEqual(outside, []);
   console.log(JSON.stringify({ passed, consoleErrors: errors, externalRequests: outside }, null, 2));
