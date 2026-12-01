@@ -1,0 +1,24 @@
+{
+  "name": "shengxu-audiobook-prototype",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "start": "node preview.mjs",
+    "start:demo": "node preview.mjs --demo",
+    "test": "node --test tests/model.test.mjs tests/audio.test.mjs tests/server.test.mjs tests/server-settings.test.mjs tests/demo.test.mjs",
+    "test:browser": "node tests/browser.mjs",
+    "test:browser:api": "node tests/browser-api.mjs",
+    "test:browser:settings": "node tests/browser-settings.mjs",
+    "test:browser:reader": "node tests/browser-reader.mjs",
+    "test:browser:demo": "node tests/browser-demo.mjs",
+    "test:browser:demo-static": "node tests/browser-demo-static.mjs",
+    "build:demo-site": "node tools/build-demo-site.mjs"
+  },
+  "devDependencies": {
+    "playwright-core": "^1.65.1"
+  },
+  "dependencies": {
+    "@breezystack/lamejs": "1.2.7"
+  }
+}
