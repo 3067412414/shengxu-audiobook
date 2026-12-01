@@ -9,7 +9,7 @@ export function fixtureWav(seconds = 0.2, frequency = 440) {
 }
 
 export const testEnvironment = { DASHSCOPE_API_KEY: 'local-test-secret' };
-export function providerFixture({ delay = 0, seconds = 0.2, url = 'http://dashscope-result-bj.oss-cn-beijing.aliyuncs.com/test.wav', status = 200, chat = {} } = {}) {
+export function providerFixture({ delay = 0, seconds = 0.2, url = 'http://dashscope-result-bj.oss-cn-beijing.aliyuncs.com/test.wav', status = 200, chat = {}, clone = {} } = {}) {
   const calls = [];
   const fetchImpl = async (address, options = {}) => {
     calls.push({ address: String(address), options });
@@ -19,6 +19,21 @@ export function providerFixture({ delay = 0, seconds = 0.2, url = 'http://dashsc
       if (chatStatus !== 200) return Response.json({ error: { code: 'InvalidApiKey', message: 'local-test-secret must never appear in responses' } }, { status: chatStatus });
       const content = typeof chat.content === 'function' ? chat.content(JSON.parse(options.body)) : chat.content ?? '{"segments":[]}';
       return Response.json({ id: 'chatcmpl-test', model: 'qwen-flash', choices: [{ finish_reason: 'stop', message: { role: 'assistant', content } }], usage: chat.usage ?? { prompt_tokens: 120, completion_tokens: 24, total_tokens: 144 } });
+    }
+    if (String(address).includes('/customization')) {
+      const body = JSON.parse(options.body);
+      const action = body.input?.action;
+      if (action === 'create_voice' && clone.createStatus && clone.createStatus !== 200) return Response.json({ code: clone.createCode || 'InternalError', message: 'fixture rejection' }, { status: clone.createStatus });
+      if (action === 'create_voice') return Response.json({ request_id: 'clone-test', output: { voice_id: `${body.input.target_model}-${body.input.prefix}-fixture01` }, usage: { count: 1 } });
+      if (action === 'query_voice') {
+        const status = clone.sequence?.length ? clone.sequence.shift() : (clone.status ?? 'OK');
+        return Response.json({ request_id: 'clone-test', output: { voice_id: body.input.voice_id, status, target_model: 'qwen-audio-3.1-tts-flash', gmt_create: '2026-12-01 00:00:00', gmt_modified: '2026-12-01 00:00:00' }, usage: { count: 1 } });
+      }
+      if (action === 'delete_voice') {
+        if (clone.deleteStatus && clone.deleteStatus !== 200) return Response.json({ code: 'InternalError', message: 'fixture rejection' }, { status: clone.deleteStatus });
+        return Response.json({ request_id: 'clone-test', output: {}, usage: { count: 1 } });
+      }
+      return Response.json({ request_id: 'clone-test', output: { voice_list: [] }, usage: { count: 1 } });
     }
     if (options.method === 'POST') {
       if (delay) await new Promise(resolve => setTimeout(resolve, delay));

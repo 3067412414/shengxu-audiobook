@@ -6,7 +6,7 @@
   "scripts": {
     "start": "node preview.mjs",
     "start:demo": "node preview.mjs --demo",
-    "test": "node --test tests/model.test.mjs tests/audio.test.mjs tests/server.test.mjs tests/server-settings.test.mjs tests/demo.test.mjs tests/voice-clone.test.mjs tests/clone-audio.test.mjs",
+    "test": "node --test tests/model.test.mjs tests/audio.test.mjs tests/server.test.mjs tests/server-settings.test.mjs tests/demo.test.mjs tests/voice-clone.test.mjs tests/clone-audio.test.mjs tests/server-clone.test.mjs",
     "test:browser": "node tests/browser.mjs",
     "test:browser:api": "node tests/browser-api.mjs",
     "test:browser:settings": "node tests/browser-settings.mjs",

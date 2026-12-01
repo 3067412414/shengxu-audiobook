@@ -391,7 +391,7 @@ test('UNDEPLOYED sample is rejected with re-record guidance and never stored', a
   assert.match((await response.json()).error, /审核/);
   assert.equal((await (await fetch(s.base + '/api/voices/cloned')).json()).length, 0);
 });
-test('review timeout stores DEPLOYING and concurrent creates are refused', async t => {
+test('review timeout stores DEPLOYING after exhausting the poll budget', async t => {
   const s = await setup(t, providerFixture({ clone: { sequence: Array(4).fill('DEPLOYING') } }), testEnvironment, { clonePollMs: 5, clonePollTries: 3 });
   const record = await (await s.post('/api/voices/clone', s.cloneInput())).json();
   assert.equal(record.status, 'DEPLOYING');

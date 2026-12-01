@@ -4,9 +4,10 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
-import { MODEL, MAX_SEGMENT_CHARACTERS, voices, TTS_ENDPOINT, CHAT_ENDPOINT, CHAT_MODEL } from './web/voices.mjs';
+import { MODEL, MAX_SEGMENT_CHARACTERS, voices, TTS_ENDPOINT, CHAT_ENDPOINT, CHAT_MODEL, CLONE_TARGET_MODELS } from './web/voices.mjs';
 import { mapAttributions } from './web/attribution.mjs';
 import { parseWav, makeWav, encodeMp3 } from './audio.mjs';
+import { customizationEndpoint, makePrefix, decodeSampleUri, parseSampleWav } from './voice-clone.mjs';
 
 const root = fileURLToPath(new URL('.', import.meta.url));
 const uuid = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/;
@@ -27,7 +28,7 @@ async function readLimited(stream, limit) {
 }
 async function readJsonRequest(req) {
   if (req.headers['content-type']?.split(';')[0] !== 'application/json') throw fail(415, '需要 JSON 请求');
-  const limit = req.url === '/api/export' ? 2 * 1024 * 1024 : req.url === '/api/attribute' ? 256 * 1024 : 64 * 1024;
+  const limit = req.url === '/api/export' ? 2 * 1024 * 1024 : req.url === '/api/attribute' ? 256 * 1024 : req.url === '/api/voices/clone' ? 14 * 1024 * 1024 : 64 * 1024;
   if (Number(req.headers['content-length']) > limit) throw fail(413, '数据过大，请缩短片段或章节');
   const data = await readLimited(req, limit);
   try { return JSON.parse(data.toString('utf8')); } catch { throw fail(400, '无效的 JSON 数据'); }
@@ -37,7 +38,7 @@ async function writeJson(path, data) {
   await rename(`${path}.tmp`, path);
 }
 
-export function createStudioServer({ env = process.env, dataDir = join(root, 'data'), fetchImpl = fetch, demo = env.SHENGXU_DEMO === '1' } = {}) {
+export function createStudioServer({ env = process.env, dataDir = join(root, 'data'), fetchImpl = fetch, demo = env.SHENGXU_DEMO === '1', clonePollMs = 1000, clonePollTries = 60 } = {}) {
   const envKey = env.DASHSCOPE_API_KEY?.trim() || '';
   const settingsPath = join(dataDir, 'config.json');
   let settings = {};
@@ -56,6 +57,62 @@ export function createStudioServer({ env = process.env, dataDir = join(root, 'da
     return { demo: Boolean(demo), configured: isConfigured(), missing: isConfigured() ? [] : ['DASHSCOPE_API_KEY'], error: '', model: cfg.model, endpoint: cfg.endpoint, chatModel: cfg.chatModel, chatEndpoint: cfg.chatEndpoint, keySource: panelKey() ? 'panel' : envKey ? 'env' : 'none', voices: voiceCatalog, maxSegmentCharacters: MAX_SEGMENT_CHARACTERS };
   };
   const voiceCatalog = voices.filter(v => !v.international).map(({ id, name, tone, desc }) => ({ id, name, tone, desc }));
+  const clonedPath = join(dataDir, 'cloned-voices.json');
+  let cloned = [];
+  try {
+    const raw = JSON.parse(readFileSync(clonedPath, 'utf8'));
+    if (Array.isArray(raw)) cloned = raw.filter(v => v && typeof v.id === 'string' && typeof v.name === 'string' && typeof v.targetModel === 'string' && ['OK', 'DEPLOYING'].includes(v.status));
+  } catch {}
+  let cloning = false;
+  const saveCloned = () => writeJson(clonedPath, cloned);
+  const cloneVoiceAllowed = id => cloned.some(v => v.id === id && v.status === 'OK' && v.targetModel === current().model);
+  async function cloneCall(endpoint, input) {
+    const cfg = current();
+    const response = await fetchImpl(endpoint, {
+      method: 'POST', redirect: 'error', signal: AbortSignal.timeout(20000),
+      headers: { Authorization: `Bearer ${cfg.key}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ model: 'voice-enrollment', input })
+    });
+    if (!response.ok) {
+      const text = (await readLimited(response.body, 64 * 1024)).toString('utf8');
+      let code = '';
+      try { code = JSON.parse(text).code || ''; } catch {}
+      throw fail(502, /quota|limit|exceed/i.test(code) ? '自定义音色配额已满（每账号 1000 个），请先在音色库删除不再使用的克隆音色再重试。' : upstreamMessage(response.status));
+    }
+    return JSON.parse((await readLimited(response.body, 1024 * 1024)).toString('utf8'));
+  }
+  async function createClone(input) {
+    if (demo) throw fail(400, '演示模式不支持克隆音色；请在本机运行完整版。');
+    if (!isConfigured()) throw fail(503, '请先在设置面板或本机 .env 中配置 DASHSCOPE_API_KEY。');
+    if (!input || input.consent !== true || typeof input.name !== 'string' || !input.name.trim() || input.name.trim().length > 12) throw fail(400, '请确认声音权利授权，并提供 1–12 字的克隆音色名称。');
+    const buffer = decodeSampleUri(input.audio);
+    if (!buffer) throw fail(400, '样本需为网页内录制的 WAV Base64 Data URI。');
+    try { parseSampleWav(buffer); } catch (error) { throw fail(400, error.message); }
+    const cfg = current();
+    if (!CLONE_TARGET_MODELS.includes(cfg.model)) throw fail(400, `当前 TTS 模型 ${cfg.model} 不支持音色复刻；请在设置中切换为 qwen-audio-3.1-tts-flash 等支持模型。`);
+    const endpoint = customizationEndpoint(cfg.endpoint);
+    if (!endpoint) throw fail(400, '当前 TTS 接口不支持音色复刻；请在设置中恢复默认千问 TTS 接口。');
+    if (cloning) throw fail(409, '已有克隆音色正在创建，请等待完成');
+    cloning = true;
+    try {
+      const prefix = makePrefix();
+      const created = await cloneCall(endpoint, { action: 'create_voice', target_model: cfg.model, prefix, audio: input.audio, language_hints: ['zh'] });
+      const id = created.output?.voice_id;
+      if (typeof id !== 'string' || !id) throw fail(502, '千问 AI 平台未返回音色 ID，创建结果未确认；请先在平台核对音色列表后再重试。');
+      let status = 'DEPLOYING';
+      for (let i = 0; i < clonePollTries; i++) {
+        await new Promise(resolve => setTimeout(resolve, clonePollMs));
+        const queried = await cloneCall(endpoint, { action: 'query_voice', voice_id: id });
+        status = queried.output?.status || 'DEPLOYING';
+        if (status === 'OK') break;
+        if (status === 'UNDEPLOYED') throw fail(400, '样本未通过平台审核（常见原因：噪声、多人声、敏感内容），请安静环境重录。');
+      }
+      const record = { id, name: input.name.trim(), prefix, targetModel: cfg.model, status, createdAt: Date.now() };
+      cloned.push(record);
+      await saveCloned();
+      return record;
+    } finally { cloning = false; }
+  }
   const jobsDir = join(dataDir, 'jobs'), audioDir = join(dataDir, 'audio'), attributionsDir = join(dataDir, 'attributions');
   const jobs = new Map(); let activeId = null, submissions = Promise.resolve(), exporting = false, attributing = false;
   const demoManifest = demo ? JSON.parse(readFileSync(join(root, 'demo-assets', 'manifest.json'), 'utf8')) : null;
@@ -267,6 +324,7 @@ export function createStudioServer({ env = process.env, dataDir = join(root, 'da
           settings = next;
           json(200, configPayload()); return;
         }
+        if (path === '/api/voices/clone') { json(200, await createClone(input)); return; }
         throw fail(404, '接口不存在');
       }
       if (!['GET', 'HEAD'].includes(req.method)) throw fail(405, '不支持此请求方式');
