@@ -54,7 +54,7 @@ export function createStudioServer({ env = process.env, dataDir = join(root, 'da
   const isConfigured = () => demo || Boolean(current().key);
   const configPayload = () => {
     const cfg = current();
-    return { demo: Boolean(demo), configured: isConfigured(), missing: isConfigured() ? [] : ['DASHSCOPE_API_KEY'], error: '', model: cfg.model, endpoint: cfg.endpoint, chatModel: cfg.chatModel, chatEndpoint: cfg.chatEndpoint, keySource: panelKey() ? 'panel' : envKey ? 'env' : 'none', voices: voiceCatalog, maxSegmentCharacters: MAX_SEGMENT_CHARACTERS };
+    return { demo: Boolean(demo), configured: isConfigured(), missing: isConfigured() ? [] : ['DASHSCOPE_API_KEY'], error: '', model: cfg.model, endpoint: cfg.endpoint, chatModel: cfg.chatModel, chatEndpoint: cfg.chatEndpoint, keySource: panelKey() ? 'panel' : envKey ? 'env' : 'none', voices: voiceCatalog, cloned: cloned.filter(v => v.targetModel === cfg.model), maxSegmentCharacters: MAX_SEGMENT_CHARACTERS };
   };
   const voiceCatalog = voices.filter(v => !v.international).map(({ id, name, tone, desc }) => ({ id, name, tone, desc }));
   const clonedPath = join(dataDir, 'cloned-voices.json');
@@ -113,6 +113,34 @@ export function createStudioServer({ env = process.env, dataDir = join(root, 'da
       return record;
     } finally { cloning = false; }
   }
+  async function listCloned() {
+    if (demo) throw fail(400, '演示模式不支持克隆音色；请在本机运行完整版。');
+    const endpoint = customizationEndpoint(current().endpoint);
+    let changed = false;
+    for (const record of cloned) {
+      if (record.status !== 'DEPLOYING' || !endpoint) continue;
+      try {
+        const queried = await cloneCall(endpoint, { action: 'query_voice', voice_id: record.id });
+        const status = queried.output?.status;
+        if (status === 'OK') { record.status = 'OK'; changed = true; }
+        if (status === 'UNDEPLOYED') { record.status = 'UNDEPLOYED'; changed = true; }
+      } catch {}
+    }
+    if (cloned.some(record => record.status === 'UNDEPLOYED')) { cloned = cloned.filter(record => record.status !== 'UNDEPLOYED'); changed = true; }
+    if (changed) await saveCloned();
+    return cloned;
+  }
+  async function deleteCloned(id) {
+    if (demo) throw fail(400, '演示模式不支持克隆音色；请在本机运行完整版。');
+    const record = cloned.find(v => v.id === id);
+    if (!record) throw fail(404, '克隆音色不存在或已删除');
+    const endpoint = customizationEndpoint(current().endpoint);
+    if (!endpoint) throw fail(400, '当前 TTS 接口不支持音色管理；请在设置中恢复默认千问 TTS 接口。');
+    await cloneCall(endpoint, { action: 'delete_voice', voice_id: id });
+    cloned = cloned.filter(v => v.id !== id);
+    await saveCloned();
+    return { deleted: id };
+  }
   const jobsDir = join(dataDir, 'jobs'), audioDir = join(dataDir, 'audio'), attributionsDir = join(dataDir, 'attributions');
   const jobs = new Map(); let activeId = null, submissions = Promise.resolve(), exporting = false, attributing = false;
   const demoManifest = demo ? JSON.parse(readFileSync(join(root, 'demo-assets', 'manifest.json'), 'utf8')) : null;
@@ -170,7 +198,7 @@ export function createStudioServer({ env = process.env, dataDir = join(root, 'da
   }
   async function submit(input) {
     if (!isConfigured()) throw fail(503, '请先在设置面板或本机 .env 中配置 DASHSCOPE_API_KEY。');
-    if (!input || !uuid.test(input.id) || input.consent !== true || typeof input.text !== 'string' || !input.text.trim() || input.text.length > MAX_SEGMENT_CHARACTERS || !voices.some(v => v.id === input.voice)) throw fail(400, `请确认上传和计费、有效音色及非空文本；本应用单段上限 ${MAX_SEGMENT_CHARACTERS} 字符。`);
+    if (!input || !uuid.test(input.id) || input.consent !== true || typeof input.text !== 'string' || !input.text.trim() || input.text.length > MAX_SEGMENT_CHARACTERS || !(voices.some(v => v.id === input.voice) || cloneVoiceAllowed(input.voice))) throw fail(400, `请确认上传和计费、有效音色及非空文本；本应用单段上限 ${MAX_SEGMENT_CHARACTERS} 字符。`);
     const existing = await getJob(input.id);
     if (existing) {
       if (existing.input.text !== input.text || existing.input.voice !== input.voice) throw fail(409, '任务 ID 已用于其他文本或音色');
@@ -327,8 +355,15 @@ export function createStudioServer({ env = process.env, dataDir = join(root, 'da
         if (path === '/api/voices/clone') { json(200, await createClone(input)); return; }
         throw fail(404, '接口不存在');
       }
+      if (req.method === 'DELETE') {
+        if (req.headers.origin !== origin) throw fail(403, '仅允许本机同源提交');
+        const match = path.match(/^\/api\/voices\/cloned\/([^/]+)$/);
+        if (!match) throw fail(404, '接口不存在');
+        json(200, await deleteCloned(match[1])); return;
+      }
       if (!['GET', 'HEAD'].includes(req.method)) throw fail(405, '不支持此请求方式');
       if (path === '/api/config') { json(200, configPayload()); return; }
+      if (path === '/api/voices/cloned') { json(200, await listCloned()); return; }
       if (path === '/api/demo-seed') { if (!demo) throw fail(404, '接口不存在'); json(200, demoManifest.seed); return; }
       const jobMatch = path.match(/^\/api\/jobs\/([^/]+)$/);
       if (jobMatch) { const job = await getJob(jobMatch[1]); if (!job) throw fail(404, '未找到本地任务记录；请先核对千问 AI 平台用量'); json(200, publicJob(job)); return; }

@@ -4,6 +4,7 @@ import { mkdtemp, rm, readFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { once } from 'node:events';
+import { randomUUID } from 'node:crypto';
 import { createStudioServer } from '../server.mjs';
 import { fixtureWav, providerFixture, testEnvironment } from './audio-fixture.mjs';
 
@@ -71,7 +72,7 @@ test('UNDEPLOYED sample is rejected with re-record guidance and never stored', a
   const response = await s.post('/api/voices/clone', s.cloneInput());
   assert.equal(response.status, 400);
   assert.match((await response.json()).error, /审核/);
-  await assert.rejects(readFile(join(s.dataDir, 'cloned-voices.json'), 'utf8'), { code: 'ENOENT' });
+  assert.equal((await (await fetch(s.base + '/api/voices/cloned')).json()).length, 0);
 });
 test('review timeout stores DEPLOYING after exhausting the poll budget', async t => {
   const s = await setup(t, providerFixture({ clone: { sequence: Array(4).fill('DEPLOYING') } }), testEnvironment, { clonePollMs: 5, clonePollTries: 3 });
@@ -100,4 +101,70 @@ test('demo mode refuses clone creation', async t => {
   const response = await fetch(base + '/api/voices/clone', { method: 'POST', headers: { origin: base, 'content-type': 'application/json' }, body: JSON.stringify({ name: '我的声音', audio: sample(), consent: true }) });
   assert.equal(response.status, 400);
   assert.match((await response.json()).error, /演示/);
+});
+test('list refreshes DEPLOYING voices for free and drops UNDEPLOYED ones', async t => {
+  const s = await setup(t, providerFixture({ clone: { sequence: [...Array(3).fill('DEPLOYING'), 'OK'] } }), testEnvironment, { clonePollMs: 5, clonePollTries: 3 });
+  const record = await (await s.post('/api/voices/clone', s.cloneInput())).json();
+  assert.equal(record.status, 'DEPLOYING');
+  const list = await (await fetch(s.base + '/api/voices/cloned')).json();
+  assert.equal(list.length, 1);
+  assert.equal(list[0].status, 'OK');
+  const saved = JSON.parse(await readFile(join(s.dataDir, 'cloned-voices.json'), 'utf8'));
+  assert.equal(saved[0].status, 'OK');
+});
+test('config exposes only clones bound to the current TTS model', async t => {
+  const s = await setup(t);
+  await s.post('/api/voices/clone', s.cloneInput());
+  const config = await (await fetch(s.base + '/api/config')).json();
+  assert.equal(config.cloned.length, 1);
+  await s.post('/api/settings', { ttsModel: 'qwen-audio-3.1-tts-plus' });
+  const switched = await (await fetch(s.base + '/api/config')).json();
+  assert.deepEqual(switched.cloned, []);
+});
+test('generation accepts OK clones, rejects deploying/unknown/mismatched voices', async t => {
+  const s = await setup(t, providerFixture({ delay: 20 }));
+  const record = await (await s.post('/api/voices/clone', s.cloneInput())).json();
+  const submit = voice => s.post('/api/jobs', { id: randomUUID(), text: '雨停了。', voice, consent: true });
+  const accepted = await submit(record.id);
+  assert.equal(accepted.status, 202);
+  const { id } = await accepted.json();
+  for (let i = 0; i < 200; i++) {
+    const job = await (await fetch(`${s.base}/api/jobs/${id}`)).json();
+    if (job.status !== 'generating') break;
+    await new Promise(resolve => setTimeout(resolve, 10));
+  }
+  assert.equal((await submit('qwen-audio-3.1-tts-flash-sxzzzzzz-none')).status, 400);
+  await s.post('/api/settings', { ttsModel: 'qwen-audio-3.1-tts-plus' });
+  assert.equal((await submit(record.id)).status, 400);
+});
+test('deploying clones cannot generate', async t => {
+  const s = await setup(t, providerFixture({ clone: { sequence: Array(3).fill('DEPLOYING') } }), testEnvironment, { clonePollMs: 5, clonePollTries: 3 });
+  const record = await (await s.post('/api/voices/clone', s.cloneInput())).json();
+  assert.equal(record.status, 'DEPLOYING');
+  assert.equal((await s.post('/api/jobs', { id: randomUUID(), text: '雨停了。', voice: record.id, consent: true })).status, 400);
+});
+test('delete calls the platform first and keeps local state on platform failure', async t => {
+  const s = await setup(t);
+  const record = await (await s.post('/api/voices/clone', s.cloneInput())).json();
+  const failing = await setup(t, providerFixture({ clone: { deleteStatus: 500 } }));
+  const kept = await (await failing.post('/api/voices/clone', failing.cloneInput())).json();
+  const response = await fetch(`${failing.base}/api/voices/cloned/${kept.id}`, { method: 'DELETE', headers: { origin: failing.base } });
+  assert.equal(response.status, 502);
+  assert.equal((await (await fetch(failing.base + '/api/voices/cloned')).json()).length, 1);
+  const ok = await fetch(`${s.base}/api/voices/cloned/${record.id}`, { method: 'DELETE', headers: { origin: s.base } });
+  assert.equal(ok.status, 200);
+  assert.deepEqual(await ok.json(), { deleted: record.id });
+  const last = JSON.parse(s.calls.at(-1).options.body);
+  assert.equal(last.input.action, 'delete_voice');
+  assert.equal(last.input.voice_id, record.id);
+  assert.deepEqual(await (await fetch(s.base + '/api/voices/cloned')).json(), []);
+  assert.equal((await fetch(`${s.base}/api/voices/cloned/${record.id}`, { method: 'DELETE', headers: { origin: s.base } })).status, 404);
+  assert.equal((await fetch(`${s.base}/api/voices/cloned/${record.id}`, { method: 'DELETE', headers: { origin: 'http://attacker.invalid' } })).status, 403);
+});
+test('AI attribution catalog never includes cloned voices', async t => {
+  const s = await setup(t, providerFixture({ chat: { content: '{"segments":[]}' } }));
+  const record = await (await s.post('/api/voices/clone', s.cloneInput())).json();
+  await s.post('/api/attribute', { consent: true, roles: ['旁白'], segments: [{ id: 'a', text: '夜色漫过码头。' }] });
+  const payload = JSON.parse(JSON.parse(s.calls.at(-1).options.body).messages.at(-1).content);
+  assert(!payload.voices.some(v => v.id === record.id));
 });
