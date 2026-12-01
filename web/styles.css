@@ -217,3 +217,12 @@ dialog::backdrop { background: #19241c45; backdrop-filter: blur(3px); }
 .reader-role.new svg { width: 13px; height: 13px; }
 .reader-end { text-align: center; color: var(--site-muted); font-size: 12px; margin-top: 26px; }
 @media (max-width: 560px) { .reader { padding: 20px 13px 50px; } .reader-body { padding: 18px 12px; } .reader-line { gap: 8px; padding: 8px 8px; } .reader-text { font-size: calc(16px * var(--site-type)); } .reader-picker { padding-left: 12px; } .reader-head h1 { font-size: 22px; } }
+.clone-list { display: flex; flex-direction: column; gap: 10px; margin-bottom: 16px; }
+.clone-row { display: flex; align-items: center; gap: 10px; border: 1px solid var(--site-border); border-radius: 8px; padding: 12px; background: var(--site-surface); }
+.clone-row .hint { font-size: 10px; color: var(--site-muted); word-break: break-all; }
+.clone-prompt { font-family: 'Noto Serif SC', 'Songti SC', 'SimSun', serif; font-size: calc(15px * var(--site-type)); line-height: 2; background: var(--site-bg); border-radius: 8px; padding: 14px 16px; margin-bottom: 14px; }
+.clone-timer-row { display: flex; align-items: center; gap: 10px; margin-bottom: 8px; }
+.clone-timer-row .mono { font-size: 20px; }
+.record-dot { width: 10px; height: 10px; border-radius: 50%; background: #c0564f; animation: clone-pulse 1.2s infinite; }
+@keyframes clone-pulse { 50% { opacity: .35; } }
+.clone-review audio { width: 100%; margin-bottom: 14px; }

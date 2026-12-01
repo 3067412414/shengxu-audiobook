@@ -33,3 +33,38 @@ export function wavDataUri(bytes) {
   for (let i = 0; i < bytes.length; i += 0x8000) binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
   return 'data:audio/wav;base64,' + btoa(binary);
 }
+export function startRecording({ maxSeconds = 60, onTick = () => {} } = {}) {
+  let recorder = null, stream = null, timer = null, startedAt = 0, stopped = false, cancelled = false;
+  const chunks = [];
+  function stop() { if (!stopped && recorder && recorder.state !== 'inactive') { stopped = true; recorder.stop(); } }
+  function cancel() { cancelled = true; stop(); }
+  const done = (async () => {
+    stream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true } });
+    if (cancelled) { stream.getTracks().forEach(track => track.stop()); throw new Error('录音已取消'); }
+    recorder = new MediaRecorder(stream);
+    recorder.ondataavailable = event => { if (event.data.size) chunks.push(event.data); };
+    const finished = new Promise(resolve => { recorder.onstop = resolve; });
+    recorder.start(250);
+    startedAt = Date.now();
+    timer = setInterval(() => {
+      const seconds = (Date.now() - startedAt) / 1000;
+      onTick(seconds);
+      if (seconds >= maxSeconds) stop();
+    }, 200);
+    await finished;
+    clearInterval(timer);
+    stream.getTracks().forEach(track => track.stop());
+    if (cancelled) throw new Error('录音已取消');
+    const blob = new Blob(chunks, { type: recorder.mimeType || 'audio/webm' });
+    const context = new AudioContext();
+    try {
+      const decoded = await context.decodeAudioData(await blob.arrayBuffer());
+      const channels = [];
+      for (let i = 0; i < decoded.numberOfChannels; i++) channels.push(decoded.getChannelData(i));
+      const samples = downmixResample(channels, decoded.sampleRate);
+      const bytes = encodeWav16Mono(samples);
+      return { bytes, seconds: samples.length / 24000, blobUrl: URL.createObjectURL(new Blob([bytes], { type: 'audio/wav' })) };
+    } finally { await context.close(); }
+  })();
+  return { stop, cancel, done };
+}

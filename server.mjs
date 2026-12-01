@@ -14,7 +14,8 @@ const uuid = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/;
 const staticFiles = new Map([
   ['/', ['index.html', 'text/html; charset=utf-8']], ['/index.html', ['index.html', 'text/html; charset=utf-8']],
   ['/styles.css', ['styles.css', 'text/css; charset=utf-8']], ['/app.mjs', ['app.mjs', 'text/javascript; charset=utf-8']],
-  ['/model.mjs', ['model.mjs', 'text/javascript; charset=utf-8']], ['/voices.mjs', ['voices.mjs', 'text/javascript; charset=utf-8']]
+  ['/model.mjs', ['model.mjs', 'text/javascript; charset=utf-8']], ['/voices.mjs', ['voices.mjs', 'text/javascript; charset=utf-8']],
+  ['/clone-audio.mjs', ['clone-audio.mjs', 'text/javascript; charset=utf-8']]
 ]);
 const fail = (status, message) => Object.assign(new Error(message), { status });
 async function readLimited(stream, limit) {

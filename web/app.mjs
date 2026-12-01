@@ -1,5 +1,6 @@
 import { uid, realAudio, audioState, issuesFor, assignVoice, editSegment, finishSegment, parseChapter, splitSegment, mergeSegments } from './model.mjs';
-import { MODEL, voices as catalog, legacyVoices, MAX_SEGMENT_CHARACTERS, CHAT_MODELS, TTS_MODELS } from './voices.mjs';
+import { MODEL, voices as catalog, legacyVoices, MAX_SEGMENT_CHARACTERS, CHAT_MODELS, TTS_MODELS, CLONE_TARGET_MODELS } from './voices.mjs';
+import { startRecording, wavDataUri } from './clone-audio.mjs';
 
 const icons = {
   wave: '<path d="M3 10v4m4-8v12m5-15v18m5-15v12m4-8v4"/>',
@@ -23,10 +24,11 @@ const icon = name => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor"
 const e = value => String(value ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 let voices = catalog;
 let configuration = { configured: false, model: MODEL, endpoint: '', missing: [], error: '正在检查本地后端配置' };
-let queueRunning = false, exportRunning = false, downloadUrl = null, aiRunning = false, undoAttribution = null;
+let queueRunning = false, exportRunning = false, downloadUrl = null, aiRunning = false, undoAttribution = null, cloneRecording = null;
 const audioElement = new Audio();
 audioElement.preload = 'metadata';
 const palette = { sage: ['#edf2e8', '#687b57'], rose: ['#f7ece9', '#af756d'], blue: ['#e9eff6', '#6484a4'], amber: ['#f7f0de', '#a78c4e'], unknown: ['#fbf1dc', '#a9853a'] };
+const CLONE_PROMPT = '海风穿过码头，掀起我的衣角。我站在长堤尽头，看灯塔的光一遍遍扫过雾面，像在确认是否还有人等在塔下。今夜我终于决定推开那扇门，把多年未说出口的话，慢慢讲给门后的人听。';
 const roleStyle = role => { const p = palette[role?.color] || palette.unknown; return `--role-bg:${p[0]};--role-color:${p[1]}`; };
 const voiceName = id => voices.find(v => v.id === id)?.name || '未分配';
 const voiceTone = id => voices.find(v => v.id === id)?.tone || '选择角色声音';
@@ -133,7 +135,7 @@ function renderStudio() {
   const p = project(), c = chapter(), s = segment();
   const unresolved = c.segments.filter(x => !x.role || !x.confirmed).length;
   const ready = c.segments.filter(x => audioState(x, p.roles) === 'ready' && x.status !== 'failed').length;
-  return `<section class="contextbar"><div><div class="breadcrumb"><button class="plain" data-action="projects">我的书籍</button>${icon('chevron')}<span>${e(p.title)}</span>${icon('chevron')}<span>章节制作</span></div><div class="book-title"><h1>${e(p.title)}</h1><span class="badge">${e(p.genre || '原创故事')}</span><span class="top-divider" style="height:17px"></span><select class="chapter-select" aria-label="切换章节" id="chapter-select">${p.chapters.map(x => `<option value="${e(x.id)}" ${x.id === c.id ? 'selected' : ''}>${e(x.title)}</option>`).join('')}</select></div></div><div class="row"><button class="btn" data-action="reader">${icon('edit')} 阅读</button><button class="btn" data-action="import">${icon('upload')} 导入章节</button><button class="btn" data-action="export">${icon('download')} 导出章节</button><button class="btn primary" data-action="generate" ${store.queue ? 'disabled' : ''}>${icon('wave')} 生成本章</button></div></section><main class="workspace"><aside class="roles-pane"><div class="pane-heading"><h2>角色与声音 <span class="muted small">${p.roles.length}</span></h2><button class="icon-button" data-action="role-new" aria-label="添加角色">${icon('plus')}</button></div><p class="roles-meta">一本书，一组始终如一的声音</p><div class="roles-list">${p.roles.map(r => `<button class="role-card ${r.id === (activeRole || s?.role) ? 'active' : ''}" data-action="role" data-id="${e(r.id)}">${avatar(r)}<span class="grow"><span class="row between"><span class="role-name">${e(r.name)}</span>${r.aiCreated ? `<span class="badge ai" title="${r.voice ? 'AI 校对自动创建并试配音色，可更换' : 'AI 校对自动创建，音色待选择'}">AI</span>` : ''}<span class="role-count">${c.segments.filter(x => x.role === r.id).length} 段</span></span><span class="role-voice">${icon('wave')}${voiceName(r.voice)} · ${voiceTone(r.voice).replace(/声$/, '')}</span></span></button>`).join('')}</div><button class="btn role-add" data-action="role-new">${icon('plus')} 添加角色</button><div class="side-note"><strong>${icon('shield')} 音色在全书中保持一致</strong>修改角色音色会影响关联章节。<br>我们会在修改前提醒你。</div></aside><section class="editor-pane"><div class="editor-toolbar"><div class="tabs" aria-label="台本状态筛选">${[['all', '全部台本', c.segments.length], ['review', '待校对', unresolved], ['audio', '待生成', c.segments.length - ready]].map(([v, label, n]) => `<button class="tab ${filter === v ? 'active' : ''}" data-action="filter" data-value="${v}">${label}<span>${n}</span></button>`).join('')}</div><span class="grow"></span><button class="btn ghost small" data-action="ai-review" ${store.queue || aiRunning ? 'disabled' : ''}>${icon('edit')} AI 校对</button>${undoAttribution && undoAttribution.projectId === p.id && undoAttribution.chapterId === c.id ? '<button class="btn ghost small" data-action="undo-ai-review">撤销 AI 校对</button>' : ''}<button class="btn ghost small" data-action="select-all">全选</button><button class="btn ghost small" data-action="confirm-all" ${store.queue ? 'disabled' : ''}>${icon('check')} 确认台本</button></div>${selected.size ? `<div class="batchbar"><strong>已选 ${selected.size} 段</strong><select class="field-input" id="batch-role" aria-label="批量指派说话人"><option value="">批量指派说话人…</option>${p.roles.map(r => `<option value="${e(r.id)}">${e(r.name)}${r.id === 'n' ? ' · 叙述者' : ''}</option>`).join('')}</select><button class="btn small primary" data-action="assign-confirm-selected" ${store.queue ? 'disabled' : ''}>指派并确认</button><button class="btn small" data-action="confirm-selected" ${store.queue ? 'disabled' : ''}>确认已选</button><button class="plain small" data-action="clear-selection">清除选择</button></div>` : ''}${unresolved ? `<div class="alertbar">${icon('alert')}<span>还有 ${unresolved} 段台词需要确认，校对后即可生成整章。</span><button class="plain" data-action="locate-review">去校对 ${icon('chevron')}</button></div>` : `<div class="alertbar" style="background:var(--green-soft);border-color:#dde9df;color:var(--green)">${icon('check')}<span>台本已确认，可以先试听单段，再生成整章。</span>${selected.size ? `<button class="plain" data-action="generate-selected">生成已选 ${selected.size} 段</button>` : ''}</div>`}<div class="segment-list" id="segments">${filteredSegments().map(x => renderSegment(x, c.segments.indexOf(x), s?.id)).join('') || `<div class="empty">${icon('check')}<h3>这里已经处理好了</h3><p class="small">切回全部台本，继续打磨你的故事。</p></div>`}<div class="editor-end">— ${e(c.title)} · ${c.segments.length} 段台本 —</div></div></section>${renderInspector(s)}</main>${renderPlayer(ready, c.segments.length)}`;
+  return `<section class="contextbar"><div><div class="breadcrumb"><button class="plain" data-action="projects">我的书籍</button>${icon('chevron')}<span>${e(p.title)}</span>${icon('chevron')}<span>章节制作</span></div><div class="book-title"><h1>${e(p.title)}</h1><span class="badge">${e(p.genre || '原创故事')}</span><span class="top-divider" style="height:17px"></span><select class="chapter-select" aria-label="切换章节" id="chapter-select">${p.chapters.map(x => `<option value="${e(x.id)}" ${x.id === c.id ? 'selected' : ''}>${e(x.title)}</option>`).join('')}</select></div></div><div class="row">${configuration.demo ? '' : `<button class="btn" data-action="voice-library">${icon('headphones')} 音色库</button>`}<button class="btn" data-action="reader">${icon('edit')} 阅读</button><button class="btn" data-action="import">${icon('upload')} 导入章节</button><button class="btn" data-action="export">${icon('download')} 导出章节</button><button class="btn primary" data-action="generate" ${store.queue ? 'disabled' : ''}>${icon('wave')} 生成本章</button></div></section><main class="workspace"><aside class="roles-pane"><div class="pane-heading"><h2>角色与声音 <span class="muted small">${p.roles.length}</span></h2><button class="icon-button" data-action="role-new" aria-label="添加角色">${icon('plus')}</button></div><p class="roles-meta">一本书，一组始终如一的声音</p><div class="roles-list">${p.roles.map(r => `<button class="role-card ${r.id === (activeRole || s?.role) ? 'active' : ''}" data-action="role" data-id="${e(r.id)}">${avatar(r)}<span class="grow"><span class="row between"><span class="role-name">${e(r.name)}</span>${r.aiCreated ? `<span class="badge ai" title="${r.voice ? 'AI 校对自动创建并试配音色，可更换' : 'AI 校对自动创建，音色待选择'}">AI</span>` : ''}<span class="role-count">${c.segments.filter(x => x.role === r.id).length} 段</span></span><span class="role-voice">${icon('wave')}${voiceName(r.voice)} · ${voiceTone(r.voice).replace(/声$/, '')}</span></span></button>`).join('')}</div><button class="btn role-add" data-action="role-new">${icon('plus')} 添加角色</button><div class="side-note"><strong>${icon('shield')} 音色在全书中保持一致</strong>修改角色音色会影响关联章节。<br>我们会在修改前提醒你。</div></aside><section class="editor-pane"><div class="editor-toolbar"><div class="tabs" aria-label="台本状态筛选">${[['all', '全部台本', c.segments.length], ['review', '待校对', unresolved], ['audio', '待生成', c.segments.length - ready]].map(([v, label, n]) => `<button class="tab ${filter === v ? 'active' : ''}" data-action="filter" data-value="${v}">${label}<span>${n}</span></button>`).join('')}</div><span class="grow"></span><button class="btn ghost small" data-action="ai-review" ${store.queue || aiRunning ? 'disabled' : ''}>${icon('edit')} AI 校对</button>${undoAttribution && undoAttribution.projectId === p.id && undoAttribution.chapterId === c.id ? '<button class="btn ghost small" data-action="undo-ai-review">撤销 AI 校对</button>' : ''}<button class="btn ghost small" data-action="select-all">全选</button><button class="btn ghost small" data-action="confirm-all" ${store.queue ? 'disabled' : ''}>${icon('check')} 确认台本</button></div>${selected.size ? `<div class="batchbar"><strong>已选 ${selected.size} 段</strong><select class="field-input" id="batch-role" aria-label="批量指派说话人"><option value="">批量指派说话人…</option>${p.roles.map(r => `<option value="${e(r.id)}">${e(r.name)}${r.id === 'n' ? ' · 叙述者' : ''}</option>`).join('')}</select><button class="btn small primary" data-action="assign-confirm-selected" ${store.queue ? 'disabled' : ''}>指派并确认</button><button class="btn small" data-action="confirm-selected" ${store.queue ? 'disabled' : ''}>确认已选</button><button class="plain small" data-action="clear-selection">清除选择</button></div>` : ''}${unresolved ? `<div class="alertbar">${icon('alert')}<span>还有 ${unresolved} 段台词需要确认，校对后即可生成整章。</span><button class="plain" data-action="locate-review">去校对 ${icon('chevron')}</button></div>` : `<div class="alertbar" style="background:var(--green-soft);border-color:#dde9df;color:var(--green)">${icon('check')}<span>台本已确认，可以先试听单段，再生成整章。</span>${selected.size ? `<button class="plain" data-action="generate-selected">生成已选 ${selected.size} 段</button>` : ''}</div>`}<div class="segment-list" id="segments">${filteredSegments().map(x => renderSegment(x, c.segments.indexOf(x), s?.id)).join('') || `<div class="empty">${icon('check')}<h3>这里已经处理好了</h3><p class="small">切回全部台本，继续打磨你的故事。</p></div>`}<div class="editor-end">— ${e(c.title)} · ${c.segments.length} 段台本 —</div></div></section>${renderInspector(s)}</main>${renderPlayer(ready, c.segments.length)}`;
 }
 function renderSegment(s, index, current) {
   const role = project().roles.find(r => r.id === s.role);
@@ -155,7 +157,7 @@ function openModal(type, data = {}) {
   renderModal();
   if (!dialog.open) dialog.showModal();
 }
-function closeModal() { if (exportRunning) { toast('正在本机合并音频，请等待导出结束。'); return; } if (aiRunning) { toast('AI 校对正在进行，请等待结果返回。'); return; } dialog.close(); modalState = null; if (downloadUrl) { URL.revokeObjectURL(downloadUrl); downloadUrl = null; } }
+function closeModal() { if (exportRunning) { toast('正在本机合并音频，请等待导出结束。'); return; } if (aiRunning) { toast('AI 校对正在进行，请等待结果返回。'); return; } if (cloneRecording) { cloneRecording.cancel(); void cloneRecording.done.catch(() => {}); cloneRecording = null; } if (modalState?.type === 'clone' && modalState.blobUrl) URL.revokeObjectURL(modalState.blobUrl); dialog.close(); modalState = null; if (downloadUrl) { URL.revokeObjectURL(downloadUrl); downloadUrl = null; } }
 function modalError(message) { const el = dialog.querySelector('.modal-error'); if (el) el.textContent = message; else toast(message); }
 function renderModal() {
   const m = modalState;
@@ -170,10 +172,10 @@ function renderModal() {
     const value = m.value || r.voice;
     const affected = p.chapters.flatMap(ch => ch.segments.filter(s => s.role === r.id && s.audio)).length;
     const duplicate = p.roles.find(x => x.id !== r.id && x.voice === value);
-    html = `${modalHeading(`为「${e(r.name)}」选择声音`, '千问官方预置音色；展示波形仅为示意，实际声音以生成结果为准。', 'VOICE CASTING')}<div class="modal-body"><div class="modal-error" role="alert"></div><div class="voice-list">${voices.map(v => `<button class="voice-option ${v.id === value ? 'selected' : ''}" data-action="pick-voice" data-id="${v.id}" aria-pressed="${v.id === value}"><div class="row between"><h3>${v.name}</h3>${v.id === value ? icon('check') : icon('wave')}</div><p>${v.tone} · ${v.desc}</p>${wave(v.name.length + voices.indexOf(v))}</button>`).join('')}</div><div class="notice">${icon('alert')} ${affected ? `更换后，全书该角色的 ${affected} 段已有音频将标记为过期，需要重新生成。` : '这个声音将用于该角色在本书中的所有章节。'}${duplicate ? `<br>「${e(duplicate.name)}」也使用此音色，角色区分度可能降低；可明确确认后继续。` : ''}</div><p class="hint">确认音色后，可在片段编辑中先生成一小段试听；会另行确认上传与费用。</p></div><div class="modal-footer"><button class="btn" data-action="close-modal">取消</button><button class="btn primary" data-action="apply-voice" data-id="${e(value)}">确认使用「${voiceName(value)}」</button></div>`;
+    html = `${modalHeading(`为「${e(r.name)}」选择声音`, '千问官方预置音色；展示波形仅为示意，实际声音以生成结果为准。', 'VOICE CASTING')}<div class="modal-body"><div class="modal-error" role="alert"></div><div class="voice-list">${voices.map(v => `<button class="voice-option ${v.id === value ? 'selected' : ''}" data-action="pick-voice" data-id="${v.id}" aria-pressed="${v.id === value}" ${v.disabled ? 'disabled' : ''}><div class="row between"><h3>${v.name}</h3>${v.id === value ? icon('check') : icon('wave')}</div><p>${v.tone} · ${v.desc}</p>${wave(v.name.length + voices.indexOf(v))}</button>`).join('')}</div><div class="notice">${icon('alert')} ${affected ? `更换后，全书该角色的 ${affected} 段已有音频将标记为过期，需要重新生成。` : '这个声音将用于该角色在本书中的所有章节。'}${duplicate ? `<br>「${e(duplicate.name)}」也使用此音色，角色区分度可能降低；可明确确认后继续。` : ''}</div><p class="hint">确认音色后，可在片段编辑中先生成一小段试听；会另行确认上传与费用。</p></div><div class="modal-footer"><button class="btn" data-action="close-modal">取消</button><button class="btn primary" data-action="apply-voice" data-id="${e(value)}">确认使用「${voiceName(value)}」</button></div>`;
   } else if (m.type === 'role' || m.type === 'role-new') {
     const r = p.roles.find(x => x.id === m.roleId);
-    html = `${modalHeading(r ? `角色设置 · ${e(r.name)}` : '添加一个新角色', '角色名称和别名用于整理台词，音色在全书中共用。')}<form class="modal-body" id="role-form"><div class="modal-error" role="alert"></div><div class="field"><label class="field-label" for="role-name">角色名称</label><input id="role-name" name="name" type="text" value="${e(r?.name)}" maxlength="30" ${r?.id === 'n' ? 'readonly' : ''} required></div><div class="field"><label class="field-label" for="role-aliases">别名 <span>用逗号分隔</span></label><input id="role-aliases" name="aliases" type="text" value="${e(r?.aliases)}" placeholder="例如：小晚，林小姐" maxlength="120"></div><div class="field"><label class="field-label" for="role-voice">固定音色</label><select class="field-input" id="role-voice" name="voice">${voices.map(v => `<option value="${v.id}" ${v.id === r?.voice ? 'selected' : ''}>${v.name} · ${v.tone}</option>`).join('')}</select><p class="hint">更换已有角色的音色会再提示跨章节影响。</p></div></form><div class="modal-footer"><button class="btn" data-action="close-modal">取消</button><button class="btn primary" form="role-form" type="submit">保存角色</button></div>`;
+    html = `${modalHeading(r ? `角色设置 · ${e(r.name)}` : '添加一个新角色', '角色名称和别名用于整理台词，音色在全书中共用。')}<form class="modal-body" id="role-form"><div class="modal-error" role="alert"></div><div class="field"><label class="field-label" for="role-name">角色名称</label><input id="role-name" name="name" type="text" value="${e(r?.name)}" maxlength="30" ${r?.id === 'n' ? 'readonly' : ''} required></div><div class="field"><label class="field-label" for="role-aliases">别名 <span>用逗号分隔</span></label><input id="role-aliases" name="aliases" type="text" value="${e(r?.aliases)}" placeholder="例如：小晚，林小姐" maxlength="120"></div><div class="field"><label class="field-label" for="role-voice">固定音色</label><select class="field-input" id="role-voice" name="voice">${voices.map(v => `<option value="${v.id}" ${v.id === r?.voice ? 'selected' : ''} ${v.disabled ? 'disabled' : ''}>${v.name} · ${v.tone}</option>`).join('')}</select><p class="hint">更换已有角色的音色会再提示跨章节影响。</p></div></form><div class="modal-footer"><button class="btn" data-action="close-modal">取消</button><button class="btn primary" form="role-form" type="submit">保存角色</button></div>`;
   } else if (m.type === 'generate') {
     const requested = m.ids || c.segments.filter(s => audioState(s, p.roles) !== 'ready' || s.status === 'failed').map(s => s.id);
     const all = c.segments.filter(s => requested.includes(s.id));
@@ -203,6 +205,22 @@ function renderModal() {
   } else if (m.type === 'previous') {
     const s = segment(), valid = !['queued', 'generating', 'unknown'].includes(s.status) && realAudio(s.previous) && s.previous.voice === p.roles.find(r => r.id === s.role)?.voice;
     html = `${modalHeading('上一版片段', '仅保留当前版和上一版，回退不会修改全书音色。')}<div class="modal-body"><div class="original">${e(s.previous?.text)}</div><div class="notice" style="margin-top:15px">${valid ? '恢复后将同步恢复这段朗读文本和音频快照。' : '上一版音色与当前角色配置不一致，不能恢复为当前可导出片段。'}</div></div><div class="modal-footer"><button class="btn" data-action="close-modal">取消</button><button class="btn primary" data-action="restore-previous" ${!valid ? 'disabled' : ''}>恢复上一版</button></div>`;
+  } else if (m.type === 'voice-library') {
+    const list = configuration.cloned || [];
+    const supported = !configuration.demo && configuration.configured && CLONE_TARGET_MODELS.includes(configuration.model) && /\/SpeechSynthesizer$/.test(configuration.endpoint || '');
+    html = `${modalHeading('音色库 · 克隆音色', '克隆音色绑定创建时的 TTS 模型；切换模型后旧克隆仅在原模型下可用。', 'VOICE LIBRARY')}<div class="modal-body"><div class="modal-error" role="alert"></div>${list.length ? `<div class="clone-list">${list.map(v => `<div class="clone-row"><div class="grow"><strong>${e(v.name)}</strong><div class="hint">${e(v.id)}</div></div><span class="badge ${v.status === 'OK' ? 'green' : 'amber'}">${v.status === 'OK' ? '可用' : '审核中'}</span>${v.targetModel !== configuration.model ? '<span class="badge">当前模型不可用</span>' : ''}<button class="btn ghost small" data-action="clone-delete" data-id="${e(v.id)}">删除</button></div>`).join('')}</div>` : '<div class="empty">还没有克隆音色。录一段 10–60 秒的样本，创建第一个属于你的声音。</div>'}<div class="notice">${icon('shield')} 创建与审核克隆音色免费；使用克隆音色合成按当前 TTS 模型计费，与官方音色相同。样本将上传千问 AI 平台审核。</div>${supported ? '' : `<div class="notice" style="margin-top:10px">${configuration.demo ? '演示模式不支持克隆音色；请在本机运行完整版。' : !configuration.configured ? '尚未配置 API 密钥，暂不能克隆。' : '当前 TTS 模型或接口不支持音色复刻；请在设置中切换为 qwen-audio-3.1-tts-flash 与默认千问接口。'}</div>`}</div><div class="modal-footer"><button class="btn" data-action="close-modal">关闭</button><button class="btn primary" data-action="clone-new" ${supported ? '' : 'disabled'}>${icon('plus')} 克隆新音色</button></div>`;
+  } else if (m.type === 'clone') {
+    const step = m.step || 'consent';
+    if (step === 'consent') {
+      html = `${modalHeading('克隆一个新音色', '用你自己的声音，或已获授权的声音，为角色配音。', 'VOICE CLONING')}<div class="modal-body"><div class="modal-error" role="alert"></div><div class="notice">${icon('shield')} 创建与审核免费；使用克隆音色合成按当前 TTS 模型计费，与现有生成流程相同、沿用每次生成确认。样本与克隆音色保存在你的千问账号下，长期有效、可删除。</div><label class="check-label" style="margin-top:16px"><input type="checkbox" id="clone-consent">样本为本人声音或已获声音权利人明确授权；我知悉样本将上传千问 AI 平台审核并用于合成。</label></div><div class="modal-footer"><button class="btn" data-action="close-modal">取消</button><button class="btn primary" data-action="clone-record" disabled>${icon('wave')} 开始录音</button></div>`;
+    } else if (step === 'record') {
+      html = `${modalHeading('录制声音样本', '安静环境、正常语速朗读下面这段话；至少 10 秒，最长 60 秒。', 'VOICE CLONING')}<div class="modal-body"><div class="modal-error" role="alert"></div><p class="clone-prompt">${CLONE_PROMPT}</p><div class="clone-timer-row"><span class="record-dot"></span><span class="mono" id="clone-timer">00:00</span><span class="hint">满 10 秒后才能停止提交；60 秒自动停止。</span></div></div><div class="modal-footer"><button class="btn" data-action="close-modal">放弃</button><button class="btn primary" data-action="clone-stop" id="clone-stop" disabled>停止并预听</button></div>`;
+    } else {
+      html = `${modalHeading('预听样本并提交', '本地预听不产生任何费用；提交后平台审核通常几秒完成。', 'VOICE CLONING')}<div class="modal-body clone-review"><div class="modal-error" role="alert"></div><audio controls src="${e(m.blobUrl)}"></audio><div class="field"><label class="field-label" for="clone-name">克隆音色名称 <span>1–12 字</span></label><input class="field-input" id="clone-name" type="text" maxlength="12" placeholder="例如：我的旁白"></div><p class="hint">样本约 ${Math.round(m.seconds)} 秒 · 24kHz 单声道 WAV。</p></div><div class="modal-footer"><button class="btn" data-action="clone-record">重录</button><button class="btn primary" data-action="clone-submit" id="clone-submit" disabled>提交创建</button></div>`;
+    }
+  } else if (m.type === 'clone-delete') {
+    const record = (configuration.cloned || []).find(v => v.id === m.id);
+    html = `${modalHeading('删除克隆音色？', '平台侧音色将被删除并释放配额；引用它的角色指派会回退为未配音。')}<div class="modal-body notice">${e(record?.name || m.id)} · 此操作不可撤销。</div><div class="modal-footer"><button class="btn" data-action="close-modal">保留</button><button class="btn primary" data-action="clone-delete-confirm" data-id="${e(m.id)}">确认删除</button></div>`;
   } else if (configuration.demo) {
     html = `${modalHeading('千问接口与本地数据', '公开演示版为预生成回放，接口配置不可修改。')}<div class="modal-body stack"><div class="notice">${icon('shield')} 演示模式的音频与 AI 校对结果均来自千问真实模型的预生成回执，不产生实时调用。如需接入自己的模型与密钥，请在本机运行完整版。</div><div class="notice">台本保存在当前浏览器；演示资产随站点分发，不上传任何内容。</div></div><div class="modal-footer"><button class="btn primary" data-action="close-modal">返回工作台</button></div>`;
   } else {
@@ -238,8 +256,14 @@ async function api(path, body, binary = false, timeout = binary ? 180000 : 15000
   }
   return binary ? response.blob() : response.json();
 }
+function mergeVoices(config) {
+  const list = config.cloned || [];
+  const ok = list.filter(v => v.status === 'OK').map(v => ({ id: v.id, name: v.name, tone: '克隆音色', desc: '我的复刻声音', cloned: true }));
+  const deploying = list.filter(v => v.status === 'DEPLOYING').map(v => ({ id: v.id, name: v.name, tone: '克隆音色 · 审核中', desc: '审核通过后可用', cloned: true, disabled: true }));
+  return [...config.voices, ...ok, ...deploying];
+}
 async function loadConfiguration() {
-  try { configuration = await api('/api/config'); voices = configuration.voices; }
+  try { configuration = await api('/api/config'); voices = mergeVoices(configuration); }
   catch { configuration = { ...configuration, configured: false, error: '未连接到本地后端，请使用项目的 npm start 启动地址。' }; }
   if (configuration.demo && freshBoot && !demoSeeded) {
     try { store = await api('/api/demo-seed'); demoSeeded = true; selectedId = null; persist(); render(false); }
@@ -252,7 +276,7 @@ function generationIssues(p, parts) {
   const issues = issuesFor(p, { segments: parts }, false);
   for (const [index, s] of parts.entries()) {
     const role = p.roles.find(r => r.id === s.role);
-    if (role?.voice && !voices.some(v => v.id === role.voice)) issues.push({ segmentId: s.id, index, kind: 'voice', message: '请重新选择当前地域支持的音色' });
+    if (role?.voice && !voices.some(v => v.id === role.voice && !v.disabled)) issues.push({ segmentId: s.id, index, kind: 'voice', message: '角色音色已失效（被删除或审核中），请重新指派音色' });
   }
   return issues;
 }
@@ -395,14 +419,14 @@ const actions = {
       const key = document.getElementById('set-api-key').value;
       if (key.trim()) body.apiKey = key.trim();
       configuration = await api('/api/settings', body);
-      voices = configuration.voices;
+      voices = mergeVoices(configuration);
       toast('设置已保存，立即生效。'); render(); renderModal();
     } catch (error) { modalError(error.message); }
   },
   async 'reset-settings'() {
     try {
       configuration = await api('/api/settings', { reset: true });
-      voices = configuration.voices;
+      voices = mergeVoices(configuration);
       toast('已恢复默认接口与模型。'); render(); renderModal();
     } catch (error) { modalError(error.message); }
   },
@@ -534,6 +558,66 @@ const actions = {
   'restore-previous'() { const s = segment(); if (!realAudio(s.previous) || ['queued', 'generating', 'unknown'].includes(s.status) || s.previous.voice !== project().roles.find(r => r.id === s.role)?.voice) return; stopPlayer(true); const old = s.audio; s.text = s.previous.text; s.audio = s.previous; s.previous = old; s.status = 'idle'; delete s.error; persist(); closeModal(); render(); },
   reset() { openModal('reset-confirm'); dialog.innerHTML = `${modalHeading('重置演示数据？', '这会移除本浏览器中原型的书籍与修改，请先确认。')}<div class="modal-body notice">仅影响此原型保存的本地数据，不会操作电脑上的文件。</div><div class="modal-footer"><button class="btn" data-action="close-modal">保留我的修改</button><button class="btn primary" data-action="reset-confirm">确认重置</button></div>`; },
   'reset-confirm'() { if (store.queue) throw new Error('请先等待任务结束或检查未确认结果'); stopPlayer(true); store = makeDemo(); selected.clear(); selectedId = null; activeRole = null; filter = 'all'; view = 'studio'; persist(); closeModal(); render(false); toast('已恢复原创演示样章。'); },
+  async 'voice-library'() {
+    if (!leaveEditor()) return;
+    if (!configuration.demo && configuration.configured) {
+      try { configuration.cloned = await api('/api/voices/cloned'); voices = mergeVoices(configuration); } catch { /* 保留上次列表 */ }
+    }
+    openModal('voice-library');
+  },
+  'clone-new'() { openModal('clone', { step: 'consent' }); },
+  'clone-record'() {
+    if (modalState?.type === 'clone' && modalState.step === 'consent' && !document.getElementById('clone-consent')?.checked) { modalError('请先确认声音权利授权'); return; }
+    if (cloneRecording) { modalError('正在录音，请先停止'); return; }
+    if (modalState?.blobUrl) URL.revokeObjectURL(modalState.blobUrl);
+    openModal('clone', { step: 'record' });
+    const rec = startRecording({ onTick: seconds => {
+      const timer = document.getElementById('clone-timer');
+      if (timer) timer.textContent = time(seconds);
+      const stop = document.getElementById('clone-stop');
+      if (stop) stop.disabled = seconds < 10;
+    } });
+    cloneRecording = rec;
+    rec.done.then(result => {
+      cloneRecording = null;
+      if (modalState?.type !== 'clone') { URL.revokeObjectURL(result.blobUrl); return; }
+      modalState = { type: 'clone', step: 'review', ...result };
+      renderModal();
+    }).catch(error => {
+      cloneRecording = null;
+      if (error.message === '录音已取消') return;
+      if (modalState?.type === 'clone') {
+        openModal('clone', { step: 'consent' });
+        modalError(error.name === 'NotAllowedError' ? '麦克风权限被拒绝；请在浏览器地址栏允许麦克风后重试。' : `录音失败：${error.message}`);
+      }
+    });
+  },
+  'clone-stop'() { cloneRecording?.stop(); },
+  async 'clone-submit'(button) {
+    const name = document.getElementById('clone-name')?.value.trim();
+    if (!name) { modalError('请输入克隆音色名称'); return; }
+    button.disabled = true; button.textContent = '审核中…';
+    try {
+      const record = await api('/api/voices/clone', { name, audio: wavDataUri(modalState.bytes), consent: true }, false, 90000);
+      configuration.cloned = [...(configuration.cloned || []).filter(v => v.id !== record.id), record];
+      voices = mergeVoices(configuration);
+      URL.revokeObjectURL(modalState.blobUrl);
+      openModal('voice-library'); render();
+      toast(record.status === 'OK' ? `克隆音色「${record.name}」已就绪，可为角色指派。` : '样本已提交，审核中；音色库列表会自动刷新状态。');
+    } catch (error) { button.disabled = false; button.textContent = '提交创建'; modalError(error.message); }
+  },
+  'clone-delete'(b) { openModal('clone-delete', { id: b.dataset.id }); },
+  async 'clone-delete-confirm'(b) {
+    const id = b.dataset.id;
+    const response = await fetch(`/api/voices/cloned/${encodeURIComponent(id)}`, { method: 'DELETE', signal: AbortSignal.timeout(20000) });
+    if (!response.ok) throw Object.assign(new Error((await response.json()).error || '删除失败'), { status: response.status });
+    configuration.cloned = (configuration.cloned || []).filter(v => v.id !== id);
+    voices = mergeVoices(configuration);
+    let cleared = 0;
+    for (const p of store.projects) for (const r of p.roles) if (r.voice === id) { r.voice = null; cleared++; }
+    persist(); closeModal(); render();
+    toast(cleared ? `克隆音色已删除，${cleared} 个角色指派回退为未配音。` : '克隆音色已删除。');
+  },
 };
 
 document.addEventListener('click', event => {
@@ -551,11 +635,13 @@ document.addEventListener('input', event => {
   if (event.target.id === 'edit-text') document.getElementById('edit-count').textContent = `${event.target.value.length} 字符`;
   if (event.target.id === 'import-text') document.getElementById('import-count').textContent = `${event.target.value.length.toLocaleString()} / 20,000`;
   if (event.target.id === 'edit-pause') document.getElementById('pause-output').textContent = `${event.target.value} ms`;
+  if (event.target.id === 'clone-name') document.getElementById('clone-submit').disabled = !event.target.value.trim();
 });
 document.addEventListener('change', async event => {
   const el = event.target;
   if (el.id === 'generation-consent') dialog.querySelector('[data-action="start-job"]').disabled = !el.checked || !configuration.configured;
   if (el.id === 'ai-consent') dialog.querySelector('[data-action="start-ai-review"]').disabled = !el.checked || !configuration.configured;
+  if (el.id === 'clone-consent') dialog.querySelector('[data-action="clone-record"]').disabled = !el.checked;
   if (el.matches('[data-check]')) { el.checked ? selected.add(el.dataset.check) : selected.delete(el.dataset.check); if (!hasDraft()) render(); }
   if (el.id === 'chapter-select') goStudio(project().id, el.value);
   if (el.id === 'edit-pause') { try { editSegment(segment(), { pause: el.value }); persist(); } catch (error) { toast(error.message); } }

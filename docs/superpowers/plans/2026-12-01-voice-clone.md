@@ -794,7 +794,13 @@ ${configuration.demo ? '' : `<button class="btn" data-action="voice-library">${i
 
 actions 追加（`'voice-library'` 等）：
 ```js
-  'voice-library'() { if (leaveEditor()) openModal('voice-library'); },
+  async 'voice-library'() {
+    if (!leaveEditor()) return;
+    if (!configuration.demo && configuration.configured) {
+      try { configuration.cloned = await api('/api/voices/cloned'); voices = mergeVoices(configuration); } catch { /* 保留上次列表 */ }
+    }
+    openModal('voice-library');
+  },
   'clone-new'() { openModal('clone', { step: 'consent' }); },
   'clone-record'() {
     if (modalState?.type === 'clone' && modalState.step === 'consent' && !document.getElementById('clone-consent')?.checked) { modalError('请先确认声音权利授权'); return; }
